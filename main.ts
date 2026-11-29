@@ -20,6 +20,45 @@ const dst = join(outDir, "entry.png");
 
 const sha256 = (buf) => createHash("sha256").update(buf).digest("hex");
 
+// Pre-flight validation of the source image. The copy check below only
+// proves the output matches the source, so a truncated or corrupted
+// source would still be submitted as a valid entry. Validate the source
+// is a complete, well-formed PNG before copying anything.
+const PNG_SIGNATURE = Buffer.from([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+]);
+const EXPECTED_WIDTH = 1024;
+const EXPECTED_HEIGHT = 1024;
+const IEND_TRAILER = Buffer.from([
+  0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+]);
+
+function failValidation(reason) {
+  console.error(`source validation failed: ${src} ${reason}`);
+  process.exit(1);
+}
+
+const probe = readFileSync(src);
+// A minimal PNG is 45 bytes: 8-byte signature + 25-byte IHDR chunk
+// (4 length + 4 type + 13 data + 4 CRC) + 12-byte IEND chunk.
+if (probe.length < 45 || !probe.subarray(0, 8).equals(PNG_SIGNATURE)) {
+  failValidation("is not a PNG file (bad or missing 8-byte signature)");
+}
+if (probe.subarray(12, 16).toString("ascii") !== "IHDR") {
+  failValidation("has no IHDR chunk where the first chunk must be");
+}
+const width = probe.readUInt32BE(16);
+const height = probe.readUInt32BE(20);
+if (width !== EXPECTED_WIDTH || height !== EXPECTED_HEIGHT) {
+  failValidation(
+    `has dimensions ${width}x${height}, ` +
+      `expected ${EXPECTED_WIDTH}x${EXPECTED_HEIGHT}`,
+  );
+}
+if (!probe.subarray(probe.length - 12).equals(IEND_TRAILER)) {
+  failValidation("is truncated (no IEND trailer at the end of the file)");
+}
+
 mkdirSync(outDir, { recursive: true });
 copyFileSync(src, dst);
 
